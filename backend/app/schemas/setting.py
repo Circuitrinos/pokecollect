@@ -36,6 +36,13 @@ DEFAULTS: dict[str, str] = {
     # Turnier-Legalität (services/regulation.py): niedrigstes Standard-legales
     # Regulation Mark. "H" = Saison 2026/27 (H, I, J und alle künftigen).
     "standard_min_mark": "H",
+    # "true": niedrigstes Zeichen folgt dem Rotationsplan (regulation.ROTATIONS),
+    # standard_min_mark gilt nur bei "false".
+    "standard_rotation_auto": "true",
+    # Nur vom Server geschrieben (regulation.check_rotation, nächtlich) — nicht
+    # in SettingsUpdate: niedrigstes Zeichen laut TCGdex + Zeitpunkt der Prüfung.
+    "standard_min_mark_tcgdex": "",
+    "standard_rotation_checked_at": "",
 }
 
 # Secrets verlassen das Backend nie im Klartext (Issue #1): die Response
@@ -98,7 +105,12 @@ class SettingsResponse(BaseModel):
     openrouter_model: str
     # Lokaler Katalog-Bildcache (#43) — kein Secret, GET maskiert nichts.
     catalog_image_cache_level: str
-    standard_min_mark: str = "H"
+    standard_min_mark: str = "H"          # das gerade gültige (auch bei automatisch)
+    standard_rotation_auto: bool = True
+    standard_next_rotation: Optional[str] = None   # ISO-Datum, ab 2027 geschätzt
+    standard_next_min_mark: Optional[str] = None
+    standard_min_mark_tcgdex: Optional[str] = None  # letzter TCGdex-Abgleich
+    standard_rotation_checked_at: Optional[str] = None
 
 
 class SettingsUpdate(BaseModel):
@@ -133,6 +145,7 @@ class SettingsUpdate(BaseModel):
     # ohne einen eigenen Validator (Muster: CollectionTyp/ScanMode).
     catalog_image_cache_level: Optional[Literal["urls", "owned", "standard", "all"]] = None
     standard_min_mark: Optional[str] = Field(default=None, pattern="^[A-Z]$")
+    standard_rotation_auto: Optional[bool] = None
 
     _v_ctrl = field_validator("*", mode="before")(reject_control_chars)
     # Alle Einstellungen landen als Text in der DB; ein ausdrückliches `null`

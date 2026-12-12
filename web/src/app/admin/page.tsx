@@ -481,12 +481,36 @@ export default function AdminPage() {
 
       {/* Turnier-Legalität: niedrigstes Standard-Zeichen + Nachladen */}
       <Section title={`⚖️ ${t.settings_reg_title}`}>
+        <Field
+          label={t.settings_reg_auto}
+          hint={s.standard_next_rotation && s.standard_next_min_mark
+            ? t.settings_reg_next(new Date(s.standard_next_rotation + "T00:00").toLocaleDateString(t.date_locale), s.standard_next_min_mark)
+            : undefined}
+        >
+          <div className="flex items-center gap-3 mt-1">
+            {/* Ausschalten übernimmt das gerade gültige Zeichen als Handwert — sonst sprünge es auf einen alten */}
+            <Toggle
+              checked={s.standard_rotation_auto ?? true}
+              onChange={(v) => {
+                set("standard_rotation_auto", v);
+                save(v ? { standard_rotation_auto: true } : { standard_rotation_auto: false, standard_min_mark: s.standard_min_mark ?? "H" });
+              }}
+            />
+            <span className="text-sm text-gray-300">{(s.standard_rotation_auto ?? true) ? t.settings_enabled : t.settings_disabled}</span>
+          </div>
+        </Field>
+        <p className="text-gray-600 text-xs">
+          {s.standard_rotation_checked_at
+            ? t.settings_reg_checked(new Date(s.standard_rotation_checked_at).toLocaleString(t.date_locale), s.standard_min_mark_tcgdex ?? null)
+            : t.settings_reg_unchecked}
+        </p>
         <Field label={t.settings_reg_min} hint={t.settings_reg_hint}>
           <select
             aria-label={t.settings_reg_min}
             value={s.standard_min_mark ?? "H"}
+            disabled={s.standard_rotation_auto ?? true}
             onChange={(e) => { set("standard_min_mark", e.target.value); save({ standard_min_mark: e.target.value }); }}
-            className={INPUT}
+            className={`${INPUT} disabled:opacity-60`}
             style={{ width: "auto" }}
           >
             {MARK_LETTERS.slice(3, 16).map((m) => <option key={m} value={m}>{m}</option>)}

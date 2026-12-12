@@ -193,10 +193,12 @@ def regulation_status(db: Session = Depends(get_db)):
 @router.post("/regulation", dependencies=[Depends(require_admin)])
 async def trigger_regulation_backfill(background_tasks: BackgroundTasks):
     """Regulation Marks für eigene Karten jetzt nachholen (Hintergrund), danach
-    einen Schwung Trainer/Energie für die Reprint-Regel."""
+    einen Schwung Trainer/Energie für die Reprint-Regel und den Rotations-
+    Abgleich mit TCGdex (sonst nächtlich)."""
     async def _job(db: Session):
         await regulation.backfill_catalog(db, limit=5000, owned_only=True)
         await regulation.backfill_catalog(db, limit=3000)
+        await regulation.check_rotation(db)
     background_tasks.add_task(run_with_session, _job)
     return {"detail": "Regulation Marks werden im Hintergrund geladen."}
 

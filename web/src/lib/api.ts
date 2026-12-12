@@ -452,6 +452,13 @@ export type AppSettings = {
   catalog_image_cache_level: string;
   // Niedrigstes Standard-legales Regulation Mark ("H" = Saison 2026/27)
   standard_min_mark?: string;
+  // true: das Zeichen folgt dem Rotationsplan (standard_min_mark ist dann das gerade gültige)
+  standard_rotation_auto?: boolean;
+  standard_next_rotation?: string | null;   // ISO-Datum der nächsten Rotation
+  standard_next_min_mark?: string | null;
+  // Nächtlicher Abgleich mit TCGdex (Server): niedrigstes Zeichen dort + Zeitpunkt
+  standard_min_mark_tcgdex?: string | null;
+  standard_rotation_checked_at?: string | null;
 };
 
 export type AppSettingsUpdate = Partial<{
@@ -481,6 +488,7 @@ export type AppSettingsUpdate = Partial<{
   // Lokaler Katalog-Bildcache (#43)
   catalog_image_cache_level: string;
   standard_min_mark: string;
+  standard_rotation_auto: boolean;
 }>;
 
 // ── Decks ──────────────────────────────────────────────────────────────────

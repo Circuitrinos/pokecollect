@@ -1,5 +1,6 @@
 """Turnier-Legalität: Regulation Mark aus TCGdex/Katalog, Reprint-Regel, Filter."""
 import asyncio
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +15,8 @@ from app.services.tcgdex import TcgdexCard
 
 API = "/api/v1"
 P = "testreg-"
+# conftest ersetzt check_rotation je Test durch einen Leerlauf — hier das echte
+check_rotation = regulation.check_rotation
 
 
 def _cat(card_id, name, category, mark=None, energy_type=None, checked=True, enriched=True, region="west",
@@ -54,7 +57,8 @@ def catalog(client):
                                          | (PokemonCard.kartenname == "X"))
                .execution_options(all_users=True))
     db.execute(delete(TcgdexCatalog).where(TcgdexCatalog.card_id.like(P + "%")))
-    db.execute(delete(AppSetting).where(AppSetting.key == regulation.SETTING_KEY))
+    db.execute(delete(AppSetting).where(AppSetting.key.in_((regulation.SETTING_KEY, regulation.AUTO_KEY,
+                                                            regulation.TCGDEX_KEY, regulation.CHECKED_KEY))))
     db.commit()
     db.close()
 
@@ -166,11 +170,101 @@ def test_karten_legalitaet(client, catalog):
     assert client.get(f"{API}/cards", params={"then": "kaputt"}).status_code == 422
     assert client.get(f"{API}/cards", params={"then": "set,wert,pokedex_nr"}).status_code == 422   # höchstens 2
 
-    # Rotation: niedrigstes Zeichen I → H fällt raus, der Reprint-Trainer bleibt
+    # Automatisch (Default): am festgehaltenen Tag gilt H; ein von Hand
+    # gespeichertes Zeichen zählt erst, wenn die Automatik aus ist
     r = client.put(f"{API}/settings", json={"standard_min_mark": "I"})
+    assert r.status_code == 200 and r.json()["standard_min_mark"] == "H" and r.json()["standard_rotation_auto"]
+    assert (r.json()["standard_next_rotation"], r.json()["standard_next_min_mark"]) == ("2027-04-09", "I")
+    assert pika_h["id"] in ids(standard="legal")
+
+    # Rotation: niedrigstes Zeichen I → H fällt raus, der Reprint-Trainer bleibt
+    r = client.put(f"{API}/settings", json={"standard_rotation_auto": False})
     assert r.status_code == 200 and r.json()["standard_min_mark"] == "I"
     assert ids(standard="legal") & mine == {ball_d["id"], fire["id"], spec_e["id"], manual["id"]}
     assert client.put(f"{API}/settings", json={"standard_min_mark": "1"}).status_code == 422
+
+
+def test_rotationsplan(monkeypatch):
+    nxt, ann = regulation.next_rotation, regulation.announced_min_mark
+    # angekündigte Stichtage: am Tag selbst gilt schon das neue Zeichen
+    assert ann(date(2024, 1, 1)) == "E"
+    assert ann(date(2025, 4, 10)) == "F" and ann(date(2025, 4, 11)) == "G"
+    assert ann(date(2026, 4, 9)) == "G" and ann(date(2026, 4, 10)) == "H"
+    # ohne Ankündigung rotiert nichts von selbst — das holt der TCGdex-Abgleich
+    assert ann(date(2030, 1, 1)) == "H"
+    assert nxt(date(2026, 1, 1)) == (date(2026, 4, 10), "H")
+    # Hinweis im Admin geschätzt: ein Zeichen je Jahr, zweiter Freitag im April
+    assert nxt(date(2026, 4, 10)) == (date(2027, 4, 9), "I")
+    assert nxt(date(2027, 4, 9)) == (date(2028, 4, 14), "J")
+    marks = [m for _, m in regulation.ROTATIONS]
+    assert marks == [chr(ord(marks[0]) + i) for i in range(len(marks))]
+    assert [d for d, _ in regulation.ROTATIONS] == sorted(d for d, _ in regulation.ROTATIONS)
+
+    eff = regulation.effective_min_mark
+    # automatisch: das spätere aus Ankündigung und TCGdex, nie rückwärts
+    assert eff(True, "D") == "H" and eff(True, None, "G") == "H" and eff(True, None, "kaputt") == "H"
+    assert eff(True, None, "I") == "I"
+    monkeypatch.setattr(regulation, "today", lambda: date(2027, 5, 1))
+    assert eff(True, None) == "H" and eff(True, None, "I") == "I"
+    # Automatik aus → Handwert, ungültig → Vorgabe; TCGdex zählt dann nicht
+    assert eff(False, "j", "K") == "J"
+    assert eff(False, "kaputt") == regulation.DEFAULT_MIN_MARK
+
+
+def test_rotation_abgleich_mit_tcgdex(client, catalog, monkeypatch):
+    """Nächtlicher Abgleich: Pokémon-Stichproben je Zeichen frisch von TCGdex."""
+    from app.services import tcgdex
+
+    legal = {"D": False, "H": True, "I": True}
+    calls = []
+
+    async def fake_get_card(cid, lang="en"):
+        calls.append(cid)
+        if not cid.startswith(P + "pika-"):
+            return None                 # fremde Testdaten liefern keine Antwort
+        mark = cid[-1].upper()
+        return TcgdexCard.model_validate({"id": cid, "category": "Pokemon", "regulationMark": mark,
+                                          "legal": {"standard": legal[mark], "expanded": True}})
+
+    monkeypatch.setattr(tcgdex, "get_card", fake_get_card)
+    # alle Zeilen fragen: fremde Katalogzeilen könnten sonst die Stichproben belegen
+    monkeypatch.setattr(regulation, "_PROBES_PER_MARK", 10_000)
+    db = SessionLocal()
+    try:
+        def settings():
+            return client.get(f"{API}/settings").json()
+
+        got = asyncio.run(check_rotation(db))
+        assert got["tcgdex_min_mark"] == "H" and got["min_mark"] == "H"
+        assert {P + "pika-d", P + "pika-h", P + "pika-i"} <= set(calls)
+        assert not any("ball" in c or "fire" in c for c in calls)     # nur Pokémon
+        s = settings()
+        assert s["standard_min_mark_tcgdex"] == "H" and s["standard_rotation_checked_at"]
+
+        # TCGdex führt eine Rotation, die (noch) nicht im Plan steht → I gilt
+        legal["H"] = False
+        assert asyncio.run(check_rotation(db))["min_mark"] == "I"
+        assert settings()["standard_min_mark"] == "I"
+        r = client.get(f"{API}/cards", params={"limit": 5000, "standard": "legal"})
+        assert r.status_code == 200
+
+        # widersprüchlich (H legal, I nicht) → nichts ändern
+        legal.update(H=True, I=False)
+        assert asyncio.run(check_rotation(db))["tcgdex_min_mark"] is None
+        assert settings()["standard_min_mark_tcgdex"] == "I"
+
+        # TCGdex nicht erreichbar → nichts ändern, kein Fehler
+        async def broken(cid, lang="en"):
+            raise RuntimeError("offline")
+        monkeypatch.setattr(tcgdex, "get_card", broken)
+        assert asyncio.run(check_rotation(db))["tcgdex_min_mark"] is None
+        assert settings()["standard_min_mark"] == "I"
+
+        # Automatik aus → Handwert, TCGdex zählt nicht
+        assert client.put(f"{API}/settings", json={"standard_rotation_auto": False,
+                                                   "standard_min_mark": "H"}).json()["standard_min_mark"] == "H"
+    finally:
+        db.close()
 
 
 def test_handeingabe_und_reprint_nachtraeglich(client, catalog):

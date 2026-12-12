@@ -8,9 +8,10 @@ legal_mark, basic_energy).
 
 Standard rechnet PokéCollect selbst — TCGdex' `legal.standard` wird nicht für
 die Rotation gepflegt. Regeln (Play! Pokémon):
-  - legal ist jedes Zeichen ab dem eingestellten niedrigsten Zeichen
-    (Einstellung standard_min_mark, Default "H" = Saison 2026/27: H, I, J und
-    alle künftigen Zeichen);
+  - legal ist jedes Zeichen ab dem niedrigsten Zeichen — automatisch aus dem
+    Rotationsplan (ROTATIONS, Einstellung standard_rotation_auto, Default an)
+    oder von Hand (standard_min_mark; "H" = Saison 2026/27: H, I, J und alle
+    künftigen Zeichen);
   - Basis-Energie ist immer legal (trägt kein Zeichen);
   - Reprint-Regel: eine ältere Trainer- oder Spezial-Energie-Karte ist legal,
     wenn eine gleichnamige Karte mit legalem Zeichen UND gleichem Text existiert
@@ -35,6 +36,7 @@ import hashlib
 import logging
 import re
 import unicodedata
+from datetime import date, timedelta
 from typing import Iterable, Optional
 
 from sqlalchemy import case, func, select, update
@@ -49,7 +51,23 @@ log = logging.getLogger(__name__)
 NO_MARK = "-"
 DEFAULT_MIN_MARK = "H"
 SETTING_KEY = "standard_min_mark"
+AUTO_KEY = "standard_rotation_auto"
+TCGDEX_KEY = "standard_min_mark_tcgdex"        # nächtlich von check_rotation() geschrieben
+CHECKED_KEY = "standard_rotation_checked_at"   # ISO-Zeitpunkt der letzten Prüfung
 _MARK_RE = re.compile(r"^[A-Z]$")
+
+# Angekündigte Standard-Rotationen (Play! Pokémon, Turniere vor Ort; TCG Live
+# rotiert jeweils gut zwei Wochen früher): ab diesem Tag ist das Zeichen das
+# niedrigste Standard-legale. Neue Ankündigung (meist im Januar) → hier eine
+# Zeile anhängen. Fehlt sie, holt der nächtliche TCGdex-Abgleich
+# (check_rotation) die Rotation nach, sobald TCGdex sie führt — 2026 erst
+# Monate nach dem Stichtag. Nach der letzten Zeile schätzt next_rotation() nur
+# für den Hinweis im Admin: ein Zeichen je Jahr am zweiten Freitag im April.
+ROTATIONS: tuple[tuple[date, str], ...] = (
+    (date(2024, 4, 5), "F"),
+    (date(2025, 4, 11), "G"),
+    (date(2026, 4, 10), "H"),
+)
 
 # Kategorien kommen im westlichen Katalog englisch ("Pokemon"/"Trainer"/
 # "Energy"); die Liste fängt sicherheitshalber lokalisierte Werte mit ab.
@@ -80,9 +98,123 @@ def effect_key(text) -> Optional[str]:
     return hashlib.sha1(t.encode("utf-8")).hexdigest()[:16] if t else None
 
 
+def today() -> date:
+    """Heutiges Datum — eigene Funktion, damit Tests den Tag festhalten können."""
+    return date.today()
+
+
+def _second_friday_of_april(year: int) -> date:
+    first = date(year, 4, 1)
+    return first + timedelta(days=(4 - first.weekday()) % 7 + 7)
+
+
+def next_rotation(day: date) -> tuple[date, str]:
+    """Nächste Rotation nach `day`: (Stichtag, neues niedrigstes Zeichen).
+    Aus ROTATIONS, danach geschätzt (ein Zeichen je Jahr, zweiter Freitag im April)."""
+    for d, mark in ROTATIONS:
+        if d > day:
+            return d, mark
+    last_day, last_mark = ROTATIONS[-1]
+    year = max(day.year, last_day.year + 1)
+    if _second_friday_of_april(year) <= day:
+        year += 1
+    return _second_friday_of_april(year), chr(ord(last_mark) + year - last_day.year)
+
+
+def announced_min_mark(day: date) -> str:
+    """Niedrigstes Standard-legales Zeichen laut der letzten angekündigten
+    Rotation, die an diesem Tag schon gilt (ohne Schätzung)."""
+    mark = chr(ord(ROTATIONS[0][1]) - 1)
+    for d, m in ROTATIONS:
+        if d <= day:
+            mark = m
+    return mark
+
+
+def effective_min_mark(auto: bool, stored: Optional[str], tcgdex_mark: Optional[str] = None) -> str:
+    """Automatisch: das spätere aus angekündigter Rotation und TCGdex-Abgleich
+    (Rotation geht nur vorwärts; der Plan ist am Stichtag genau, TCGdex holt
+    nicht eingetragene Rotationen nach). Sonst das von Hand eingestellte Zeichen."""
+    if auto:
+        return max(announced_min_mark(today()), norm_mark(tcgdex_mark) or "A")
+    return norm_mark(stored) or DEFAULT_MIN_MARK
+
+
+def _setting(db: Session, key: str) -> Optional[str]:
+    row = db.get(AppSetting, key)
+    return row.value if row else None
+
+
 def standard_min_mark(db: Session) -> str:
-    row = db.get(AppSetting, SETTING_KEY)
-    return norm_mark(row.value if row else None) or DEFAULT_MIN_MARK
+    # Fehlt die Einstellung, gilt „automatisch" (Vorgabe in schemas/setting.py)
+    return effective_min_mark(_setting(db, AUTO_KEY) != "false", _setting(db, SETTING_KEY),
+                              _setting(db, TCGDEX_KEY))
+
+
+_PROBES_PER_MARK = 3
+
+
+async def check_rotation(db: Session) -> dict:
+    """
+    Nächtlicher Abgleich mit TCGdex: je Zeichen ein paar Pokémon-Karten aus dem
+    westlichen Katalog frisch holen und `legal.standard` lesen. Pokémon, weil
+    für sie keine Reprint-Regel gilt — ihr Flag hängt nur am Zeichen. Das
+    niedrigste Zeichen, ab dem TCGdex alles legal führt (darunter nichts),
+    landet in TCGDEX_KEY. Widersprüchliche oder fehlende Antworten ändern
+    nichts: lieber das alte Zeichen behalten als eines raten.
+    """
+    from datetime import datetime, timezone
+
+    from app.services import tcgdex
+
+    pokemon = (TcgdexCatalog.region == "west") & (TcgdexCatalog.category == "Pokemon")
+    marks = sorted(m for m in db.scalars(
+        select(TcgdexCatalog.regulation_mark).distinct()
+        .where(pokemon, TcgdexCatalog.regulation_mark.isnot(None))
+    ).all() if norm_mark(m))
+    picks = {m: db.scalars(select(TcgdexCatalog.card_id)
+                           .where(pokemon, TcgdexCatalog.regulation_mark == m)
+                           .order_by(TcgdexCatalog.card_id).limit(_PROBES_PER_MARK)).all()
+             for m in marks}
+    db.commit()
+
+    sem = asyncio.Semaphore(5)
+    answers: dict[str, list[bool]] = {m: [] for m in marks}
+
+    async def one(mark: str, cid: str):
+        async with sem:
+            try:
+                tc = await tcgdex.get_card(cid, "en")
+            except Exception as exc:  # noqa: BLE001 — eine Karte darf den Abgleich nicht kippen
+                log.warning("Rotations-Abgleich: %s fehlgeschlagen: %s", cid, exc)
+                return
+        if tc is not None and tc.legal is not None and tc.legal.standard is not None:
+            answers[mark].append(tc.legal.standard)
+
+    await asyncio.gather(*(one(m, cid) for m, ids in picks.items() for cid in ids))
+
+    # je Zeichen: True/False nur bei einhelliger Antwort, sonst unbekannt
+    verdict = {m: a[0] for m, a in answers.items() if a and all(x == a[0] for x in a)}
+    legal = [m for m, ok in verdict.items() if ok]
+    found = min(legal) if legal else None
+    if found and any(ok != (m >= found) for m, ok in verdict.items()):
+        log.warning("Rotations-Abgleich: TCGdex-Flags nicht eindeutig (%s) — nichts geändert.", verdict)
+        found = None
+    if found:
+        _set_setting(db, TCGDEX_KEY, found)
+    _set_setting(db, CHECKED_KEY, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    db.commit()
+    log.info("Rotations-Abgleich: TCGdex führt %s als niedrigstes Standard-Zeichen (Stichproben %s).",
+             found or "nichts Eindeutiges", verdict)
+    return {"tcgdex_min_mark": found, "verdict": verdict, "min_mark": standard_min_mark(db)}
+
+
+def _set_setting(db: Session, key: str, value: str) -> None:
+    row = db.get(AppSetting, key)
+    if row:
+        row.value = value
+    else:
+        db.add(AppSetting(key=key, value=value))
 
 
 def _kind(category: Optional[str]) -> Optional[str]:

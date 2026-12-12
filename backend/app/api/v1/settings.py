@@ -10,7 +10,7 @@ from app.auth_user import AuthUser
 from app.database import get_db
 from app.models.setting import AppSetting
 from app.models.user import UserSetting
-from app.services.regulation import DEFAULT_MIN_MARK, norm_mark
+from app.services import regulation
 from app.schemas.setting import DEFAULTS, SECRET_KEYS, USER_KEYS, PasswordChange, SettingsResponse, SettingsUpdate
 
 log = logging.getLogger(__name__)
@@ -72,6 +72,8 @@ def _to_response(raw: dict[str, str], is_admin: bool = True) -> SettingsResponse
         value = raw[key] or ""
         secret_fields[f"{key}_set"] = bool(value)
         secret_fields[f"{key}_masked"] = _mask(value) if is_admin else ""
+    auto_rotation = raw["standard_rotation_auto"] != "false"
+    next_rotation, next_mark = regulation.next_rotation(regulation.today())
     return SettingsResponse(
         placeholder_images_enabled=raw["placeholder_images_enabled"] == "true",
         cards_per_page=_int_or(raw["cards_per_page"], 48),
@@ -89,7 +91,13 @@ def _to_response(raw: dict[str, str], is_admin: bool = True) -> SettingsResponse
         openai_model=raw["openai_model"] or "gpt-4o-mini",
         openrouter_model=raw["openrouter_model"] or "google/gemini-2.5-flash",
         catalog_image_cache_level=raw["catalog_image_cache_level"] or "urls",
-        standard_min_mark=norm_mark(raw["standard_min_mark"]) or DEFAULT_MIN_MARK,
+        standard_min_mark=regulation.effective_min_mark(auto_rotation, raw["standard_min_mark"],
+                                                        raw["standard_min_mark_tcgdex"]),
+        standard_rotation_auto=auto_rotation,
+        standard_next_rotation=next_rotation.isoformat(),
+        standard_next_min_mark=next_mark,
+        standard_min_mark_tcgdex=regulation.norm_mark(raw["standard_min_mark_tcgdex"]),
+        standard_rotation_checked_at=raw["standard_rotation_checked_at"] or None,
         **secret_fields,
     )
 

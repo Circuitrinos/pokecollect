@@ -2,7 +2,7 @@
 Tägliche Cron-Jobs:
   - Preisupdate aller besessenen Karten (Stunde aus Setting price_update_hour,
     Default 03:00; Änderung wird nach API-Neustart aktiv)
-  - Katalog-Sync + Enrichment (04:00)
+  - Katalog-Sync + Enrichment (04:00), darin der Abgleich der Standard-Rotation mit TCGdex
 """
 
 import logging
@@ -89,6 +89,9 @@ async def _daily_catalog_sync(db: Session):
     # neue gleichnamige Reprints machen alte Trainer wieder Standard-legal.
     from app.services import regulation
     await schritt("Regulation Marks", regulation.backfill_catalog(db, limit=3000))
+    # Standard-Rotation: TCGdex fragen, welches Zeichen gerade das niedrigste
+    # legale ist (wirkt bei automatischer Rotation, Einstellung im Admin)
+    await schritt("Rotation", regulation.check_rotation(db))
     await schritt("Legalität", _sync(regulation.refresh_cards, db))
     # #43: eigenes, noch kleineres Budget — ein Bild-Download ist teurer als
     # ein JSON-Preis-Abruf (echter Dateidownload + Schreiben + PIL-Validierung).
@@ -118,6 +121,7 @@ async def _regulation_startup(db: Session):
     try:
         await regulation.backfill_catalog(db, limit=5000, owned_only=True)
         await regulation.backfill_catalog(db, limit=3000)
+        await regulation.check_rotation(db)
     except Exception as exc:  # noqa: BLE001 — nie den Betrieb stören
         db.rollback()
         log.warning("Regulation-Nachholer beim Start fehlgeschlagen: %s", exc)

@@ -10,6 +10,7 @@ app.config.Settings() beim Import instanziiert wird.
 
 import os
 import tempfile
+from datetime import date
 
 os.environ.setdefault(
     "DATABASE_URL",
@@ -33,6 +34,7 @@ from fastapi.testclient import TestClient
 
 import app.api.v1.cards as cards_api
 import app.services.card_creation as card_creation
+from app.services import regulation
 from app.main import app
 
 
@@ -79,6 +81,19 @@ def no_external_fetch(monkeypatch):
 
     monkeypatch.setattr(cards_api, "_trigger_image_fetch", _noop)
     monkeypatch.setattr(card_creation, "_trigger_image_fetch", _noop)
+
+
+@pytest.fixture(autouse=True)
+def fixed_rotation_day(monkeypatch):
+    """Rotationsplan auf einen festen Tag (Saison 2026/27, niedrigstes Zeichen H)
+    — sonst kippten Legalitätstests mit der nächsten echten Rotation. Der
+    TCGdex-Abgleich der Rotation (im Nachtlauf) fragt sonst das echte TCGdex und
+    schriebe dessen Zeichen in die Test-DB; test_regulation prüft ihn gezielt."""
+    async def _no_check(_db):
+        return {}
+
+    monkeypatch.setattr(regulation, "today", lambda: date(2026, 12, 1))
+    monkeypatch.setattr(regulation, "check_rotation", _no_check)
 
 
 @pytest.fixture()
