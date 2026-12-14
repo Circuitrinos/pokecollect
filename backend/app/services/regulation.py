@@ -40,7 +40,7 @@ from datetime import date, timedelta
 from typing import Iterable, Optional
 
 from sqlalchemy import case, func, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.models.card import PokemonCard
 from app.models.setting import AppSetting
@@ -429,10 +429,20 @@ def catalog_row_is_standard(db: Session, row: Optional[TcgdexCatalog]) -> bool:
 
 def _needs_fetch():
     """Zeile braucht (nochmal) Volldaten: Zeichen noch nie geholt, oder
-    Trainer/Energie ohne geholten Text (vor der Text-Prüfung geprüft)."""
+    Trainer/Energie ohne geholten Text (vor der Text-Prüfung geprüft), oder
+    Pokémon/Trainer ohne Zeichen in einem Set, dessen andere Karten eins tragen.
+    Letzteres: TCGdex trägt die Zeichen neuer Sets oft erst Tage nach dem
+    Erscheinen nach — wer vorher angereichert wurde, galt sonst für immer als
+    „geprüft, kein Zeichen" und damit als nicht legal (Delta Reign, 11/2026)."""
+    marked = aliased(TcgdexCatalog)
+    marked_sets = select(marked.set_id).where(marked.regulation_mark.isnot(None)).distinct()
     return (TcgdexCatalog.regulation_checked == False) | (  # noqa: E712
         (TcgdexCatalog.effect_checked == False)  # noqa: E712
-        & TcgdexCatalog.category.in_(["Trainer", "Energy"]))
+        & TcgdexCatalog.category.in_(["Trainer", "Energy"])) | (
+        TcgdexCatalog.regulation_mark.is_(None)
+        & TcgdexCatalog.category.in_(["Pokemon", "Trainer"])
+        & (TcgdexCatalog.added_by_hand == False)  # noqa: E712 — TCGdex kennt sie nicht
+        & TcgdexCatalog.set_id.in_(marked_sets))
 
 
 async def backfill_catalog(db: Session, limit: int = 2000, owned_only: bool = False) -> dict:

@@ -686,16 +686,17 @@ def legality(db: Session, deck: Deck, slots: Optional[list[DeckSlot]] = None) ->
             "slots": per_slot, "need_data": need_data}
 
 
-async def fetch_missing_data(db: Session, deck: Deck, limit: int = 80) -> int:
+async def fetch_missing_data(db: Session, deck: Deck, limit: int = 80, everything: bool = False) -> int:
     """Stufe/Trainer-Art/Zeichen der Listen-Drucke bei TCGdex nachholen, wo sie
-    fehlen (ältere Katalogzeilen). → Anzahl aktualisierter Zeilen."""
+    fehlen (ältere Katalogzeilen) — mit everything alle Drucke der Liste frisch.
+    → Anzahl aktualisierter Zeilen."""
     from app.services import tcgdex
     from app.services.catalog import _apply_full
 
     slots = _slots(db, deck.id)
     rows = _rows(db, (s.tcgdex_card_id for s in slots))
     todo = [r.card_id for r in rows.values()
-            if not r.regulation_checked or (_kind(r) == "pokemon" and not r.stage)
+            if everything or not r.regulation_checked or (_kind(r) == "pokemon" and not r.stage)
             or (_kind(r) == "trainer" and not r.trainer_type)][:limit]
     if not todo:
         return 0
@@ -723,3 +724,12 @@ async def fetch_missing_data(db: Session, deck: Deck, limit: int = 80) -> int:
             _apply_full(row, tc)
     db.commit()
     return len(got)
+
+
+async def recheck(db: Session, deck: Deck) -> int:
+    """Knopf „Legalität neu prüfen": alle Drucke der Liste frisch von TCGdex und
+    der Rotations-Abgleich — beides läuft sonst nur nächtlich. Die Legalität
+    selbst rechnet ohnehin jeder Abruf neu. → Anzahl aktualisierter Zeilen."""
+    n = await fetch_missing_data(db, deck, limit=DECK_SIZE, everything=True)
+    await regulation.check_rotation(db)
+    return n

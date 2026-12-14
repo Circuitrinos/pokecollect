@@ -364,6 +364,51 @@ def test_nachholer(client, catalog, monkeypatch):
     assert st["min_mark"] == "H" and "pending_owned" in st
 
 
+def test_nachholer_heilt_zeichen_das_tcgdex_spaeter_nachtraegt(client, catalog, monkeypatch):
+    """Neues Set: angereichert, bevor TCGdex die Zeichen hatte → „geprüft, kein
+    Zeichen" = nicht legal. Der Nachholer fragt solche Karten erneut — aber nur in
+    Sets, deren andere Karten ein Zeichen tragen (alte Sets ohne Zeichen nicht)."""
+    from app.services import tcgdex
+
+    calls = []
+
+    async def fake_get_card(cid, lang="en"):
+        calls.append(cid)
+        if cid != P + "late-j":
+            return None
+        return TcgdexCard.model_validate({"id": cid, "category": "Trainer", "trainerType": "Supporter",
+                                          "regulationMark": "J", "effect": "Heal all damage.",
+                                          "legal": {"standard": True, "expanded": True}})
+
+    monkeypatch.setattr(tcgdex, "get_card", fake_get_card)
+    db = SessionLocal()
+    try:
+        # gleiches Set wie die Fixture-Zeilen mit Zeichen → verdächtig
+        db.add(_cat("late-j", "Latecard", "Trainer", None, effect="Heal all damage."))
+        # Set ganz ohne Zeichen (vor Schwert & Schild) → bleibt in Ruhe
+        old = _cat("oldset-1", "Oldcard", "Trainer", None, effect="Draw 3 cards.")
+        old.set_id = P + "oldset"
+        db.add(old)
+        # von Hand angelegt: TCGdex kennt sie nicht → nicht fragen
+        hand = _cat("hand-1", "Handcard", "Pokemon", None)
+        hand.added_by_hand = True
+        db.add(hand)
+        db.commit()
+        card = _create(client, "late-j")
+        assert card["legal_mark"] == "-"                      # geprüft, kein Zeichen → nicht legal
+        assert client.get(f"{API}/catalog/regulation").json()["pending_owned"] >= 1
+
+        asyncio.run(regulation.backfill_catalog(db, limit=5000))
+        assert P + "late-j" in calls
+        assert P + "oldset-1" not in calls and P + "hand-1" not in calls
+        db.expire_all()
+        assert db.get(TcgdexCatalog, P + "late-j").regulation_mark == "J"
+        got = client.get(f"{API}/cards/{card['id']}").json()
+        assert (got["regulation_mark"], got["legal_mark"]) == ("J", "J")
+    finally:
+        db.close()
+
+
 def test_katalog_liste_zeigt_zeichen(client, catalog):
     r = client.get(f"{API}/catalog", params={"search": "Testball", "limit": 50})
     assert r.status_code == 200, r.text

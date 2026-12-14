@@ -190,6 +190,14 @@ async def refresh_data(deck_id: int, request: Request, db: Session = Depends(get
     return _detail(db, deck, request)
 
 
+@router.post("/{deck_id}/recheck", response_model=DeckDetail)
+async def recheck(deck_id: int, request: Request, db: Session = Depends(get_db)):
+    """Legalität neu prüfen: alle Drucke der Liste frisch von TCGdex + Rotations-Abgleich."""
+    deck = _deck(db, deck_id)
+    await svc.recheck(db, deck)
+    return _detail(db, deck, request)
+
+
 @router.post("/{deck_id}/slots", response_model=DeckDetail)
 def add_slot(deck_id: int, payload: DeckSlotAdd, request: Request, db: Session = Depends(get_db)):
     deck = _deck(db, deck_id)

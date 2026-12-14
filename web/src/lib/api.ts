@@ -571,6 +571,8 @@ export const deckApi = {
   exportList: (id: number) => api.get<string>(`/decks/${id}/export`, { responseType: "text" }),
   fill: (id: number) => api.post<{ deck: DeckDetail; added: number }>(`/decks/${id}/fill`),
   refresh: (id: number) => api.post<DeckDetail>(`/decks/${id}/refresh`),
+  // alle Drucke frisch von TCGdex + Rotations-Abgleich (Knopf „Legalität neu prüfen")
+  recheck: (id: number) => api.post<DeckDetail>(`/decks/${id}/recheck`),
   addSlot: (id: number, tcgdexCardId: string, count = 1) =>
     api.post<DeckDetail>(`/decks/${id}/slots`, { tcgdex_card_id: tcgdexCardId, count }),
   updateSlot: (id: number, slotId: number,

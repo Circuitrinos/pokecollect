@@ -108,6 +108,7 @@ export default function DeckPage() {
   // „Karte zuweisen": null = zu, sonst die Suche, mit der es aufgeht
   const [assign, setAssign] = useState<string | null>(null);
   const refreshed = useRef(false);
+  const [rechecking, setRechecking] = useState(false);
 
   const show = useCallback((d: DeckDetail) => { setDeck(d); setNotes(d.notizen ?? ""); }, []);
 
@@ -329,17 +330,24 @@ export default function DeckPage() {
 
       {/* Legalität */}
       <div className="bg-pokemon-card rounded-lg p-4" data-testid="deck-legality">
-        {deck.legality.issues.length === 0 ? (
-          <p className="text-green-300 text-sm">✓ {t.deck_legal_ok(fmt)}</p>
-        ) : (
-          <ul className="space-y-1 text-sm">
-            {deck.legality.issues.map((i, k) => (
-              <li key={k} className={i.level === "error" ? "text-red-300" : "text-yellow-300"} data-testid={`deck-issue-${i.code}`}>
-                {i.level === "error" ? "✕" : "!"} {t.deck_issue(i.code, i.count, i.name, fmt)}
-              </li>
-            ))}
-          </ul>
-        )}
+        <div className="flex items-start gap-3">
+          {deck.legality.issues.length === 0 ? (
+            <p className="text-green-300 text-sm flex-1">✓ {t.deck_legal_ok(fmt)}</p>
+          ) : (
+            <ul className="space-y-1 text-sm flex-1">
+              {deck.legality.issues.map((i, k) => (
+                <li key={k} className={i.level === "error" ? "text-red-300" : "text-yellow-300"} data-testid={`deck-issue-${i.code}`}>
+                  {i.level === "error" ? "✕" : "!"} {t.deck_issue(i.code, i.count, i.name, fmt)}
+                </li>
+              ))}
+            </ul>
+          )}
+          <button type="button" disabled={busy} title={t.deck_recheck_title} data-testid="deck-recheck"
+            onClick={async () => { setRechecking(true); await run(() => deckApi.recheck(id), t.deck_rechecked); setRechecking(false); }}
+            className="shrink-0 bg-gray-700 text-white text-xs px-2.5 py-1 rounded hover:bg-gray-600 disabled:opacity-50">
+            ↻ {rechecking ? t.deck_rechecking : t.deck_recheck}
+          </button>
+        </div>
         {deck.legality.need_data && !refreshed.current && <p className="text-gray-500 text-xs mt-1">{t.deck_need_data}</p>}
       </div>
 

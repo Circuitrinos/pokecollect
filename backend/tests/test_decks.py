@@ -186,6 +186,41 @@ def test_legal_deck_and_basic_rule(client, catalog):
     assert _issues(deck2)["basic_unknown"]["level"] == "warning" and deck2["legality"]["need_data"] is True
 
 
+def test_recheck_fetches_all_prints_and_rotation(client, catalog, monkeypatch):
+    """Knopf „Legalität neu prüfen": alle Drucke frisch von TCGdex (auch vollständige
+    Zeilen), danach der Rotations-Abgleich."""
+    from app.services import regulation, tcgdex
+    from app.services.tcgdex import TcgdexCard
+
+    text = "Pokémon: 1\n4 Testmon ex TDB 11\n\nTrainer: 1\n4 Boss's Orders TDA 114\n\nEnergy: 1\n52 Basic {P} Energy TDE 5\n"
+    deck = client.post(f"{API}/decks", json={"name": "Test-Recheck", "text": text}).json()["deck"]
+    assert _issues(deck)["not_in_format"]["count"] == 4          # Testmon ex TDB trägt G
+
+    fetched, rotation = [], []
+
+    async def fake_get_card(cid, lang="en"):
+        fetched.append(cid)
+        if cid != f"{P}2-011":
+            return None
+        # TCGdex hat das Zeichen inzwischen berichtigt
+        return TcgdexCard.model_validate({"id": cid, "category": "Pokemon", "stage": "Basic", "regulationMark": "I",
+                                          "legal": {"standard": True, "expanded": True}})
+
+    async def fake_rotation(db):
+        rotation.append(True)
+        return {}
+
+    monkeypatch.setattr(tcgdex, "get_card", fake_get_card)
+    monkeypatch.setattr(regulation, "check_rotation", fake_rotation)
+    r = client.post(f"{API}/decks/{deck['id']}/recheck")
+    assert r.status_code == 200, r.text
+    assert r.json()["legality"]["status"] == "legal", r.json()["legality"]
+    # alle verknüpften Drucke der Liste, nicht nur die mit fehlenden Daten
+    assert {f"{P}2-011", f"{P}1-114", f"{P}e-005"} <= set(fetched)
+    assert rotation == [True]
+    assert client.post(f"{API}/decks/999999/recheck").status_code == 404
+
+
 def test_basic_energy_by_name_when_tcgdex_says_normal_or_nothing(client, catalog):
     """SVE-Basis-Energien (energyType „Normal" oder leer, ohne Zeichen) sind überall legal und ohne
     Kopienlimit; eine Spezial-Energie mit „Normal" bleibt Spezial-Energie."""
