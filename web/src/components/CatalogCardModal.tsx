@@ -39,10 +39,14 @@ export default function CatalogCardModal({ card, collections, onClose, onAdded }
   // die keinen DE/EN-Kartennamen haben (PokéAPI, gecacht).
   const [species, setSpecies] = useState<PokemonNames | null>(null);
 
+  // Getrennt: die Kartensprache folgt ohne Einstellung der UI-Sprache, der
+  // Zustand nicht — ein Sprachwechsel setzt ihn so nicht zurück.
   useEffect(() => {
-    if (!settings) return;
-    setSprache(defaultCardLang(settings, lang));
-    setZustand(settings.default_condition || null);
+    if (settings) setSprache(defaultCardLang(settings, lang));
+  }, [settings, lang]);
+
+  useEffect(() => {
+    if (settings) setZustand(settings.default_condition || null);
   }, [settings]);
 
   useEffect(() => {
